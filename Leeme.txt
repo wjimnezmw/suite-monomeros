@@ -1,0 +1,1 @@
+debemos estandarizar los colores debe ser titulos en color negro con negrilla, los resultados en negro, organiza la seccion !. Datos del Equipo separalos en recuados independientes como esta la seccion de datos donde esta fecha del mantenimiento, eresponsable, operado por, asi debe quedar la seccion de Datos del equipo.

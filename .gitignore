@@ -1,0 +1,46 @@
+# El entrenador Garmin tiene su propio repositorio
+/entrenador/
+
+# Datos y reportes de la empresa
+*.pdf
+*.db
+*.sqlite
+*.sqlite3
+reportes/
+repositorio/
+/SUITE_MCV/
+importador_mantenimiento/reportes/
+importador_mantenimiento/repositorio/
+importador_mantenimiento/Mantenimiento/
+
+# Secretos
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+
+# Copias y paquetes
+*.zip
+*.iso
+*.exe
+*copia*
+*Copia*
+*Copy*
+*BKP*
+*backup*
+*bkp*
+
+# Python y Visual Studio
+__pycache__/
+*.pyc
+.venv/
+venv/
+.vs/
+.pytest_cache/
+
+# Sistema
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.log

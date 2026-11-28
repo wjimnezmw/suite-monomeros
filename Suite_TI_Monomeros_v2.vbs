@@ -1,0 +1,1083 @@
+Set WshNtwk = WScript.CreateObject("WScript.Network")
+Set objWMIService = GetObject( "winmgmts://./root/CIMV2" )
+Set oReg = GetObject("winmgmts:!root/default:StdRegProv")
+' --- 1. RECOLECCIÓN DE DATOS GENERALES ---
+Const HKEY_LOCAL_MACHINE = &H80000002 
+strKeyPath = "SOFTWARE\Microsoft\Windows NT\CurrentVersion" 
+computerName = UCase(WshNtwk.ComputerName) 
+' Usuario
+userName = WshNtwk.UserName 
+userDomain = WshNtwk.UserDomain 
+fullName = "No detectado"
+strUserQuery = "Select * from Win32_UserAccount Where Name = '" & userName & "' AND Domain = '" & userDomain & "'"
+For Each objUser In objWMIService.ExecQuery(strUserQuery)
+ fullName = objUser.FullName
+Next
+userInfo = fullName & " (" & userName & ")"
+' --- 2. MÓDULO HARDWARE ---
+' Marca, Modelo, RAM
+For Each objSMBIOS in objWMIService.ExecQuery("Select * from Win32_SystemEnclosure")
+ serviceTag = replace(objSMBIOS.SerialNumber, ",", ".")
+ manufacturer = replace(objSMBIOS.Manufacturer, ",", ".")
+Next
+For Each objComputer in objWMIService.ExecQuery("Select * from Win32_ComputerSystem")
+ model = trim(replace(objComputer.Model, ",", "."))
+ totalRAM = Round(objComputer.TotalPhysicalMemory / 1073741824, 0)
+Next
+' --- BLOQUE DE SLOTS DE MEMORIA RAM ---
+slotsTotales = 0
+Set colArray = objWMIService.ExecQuery("Select MemoryDevices from Win32_PhysicalMemoryArray")
+For Each objArray In colArray
+ slotsTotales = objArray.MemoryDevices
+Next
+slotsOcupados = 0
+detallesRAM = ""
+Set colMem = objWMIService.ExecQuery("Select Capacity, Speed from Win32_PhysicalMemory")
+For Each objMem In colMem
+ slotsOcupados = slotsOcupados + 1
+ tamMod = Round(objMem.Capacity / 1073741824, 0)
+ detallesRAM = detallesRAM & tamMod & "GB (" & objMem.Speed & "MHz) "
+Next
+' Formato visual
+strSlotsHTML = "<b>" & slotsOcupados & " de " & slotsTotales & "</b> ocupados <small>[" & Trim(detallesRAM) & "]</small>"
+strSlotsPlano = slotsOcupados & "/" & slotsTotales & " [" & Trim(detallesRAM) & "]"
+' --- BLOQUE CPU AVANZADO ---
+strCPUInfoHTML = "No detectado"
+For Each objProc In objWMIService.ExecQuery("Select * from Win32_Processor")
+ strCPUName = Trim(objProc.Name)
+ numCores = objProc.NumberOfCores
+ numThreads = objProc.NumberOfLogicalProcessors
+ maxSpeed = Round(objProc.MaxClockSpeed / 1000, 2) & " GHz"
+ strCPUInfoHTML = strCPUName & " <br><small>(" & numCores & " Cores / " & numThreads & " Hilos @ " & maxSpeed & ")</small>"
+ strCPUPlano = strCPUName & " [" & numCores & "C/" & numThreads & "T @ " & maxSpeed & "]"
+Next
+' --- BLOQUE MONITORES AVANZADO (Marca, Modelo y Serial) ---
+strMonitoresHTML = ""
+strMonitoresPlano = ""
+On Error Resume Next
+Set objWMIMon = GetObject("winmgmts:\\.\root\wmi")
+Set colMonitors = objWMIMon.ExecQuery("Select * from WmiMonitorID Where Active=True")
+If colMonitors.Count = 0 Then
+ strMonitoresHTML = "Solo pantalla integrada"
+ strMonitoresPlano = "Monitores: Solo integrada"
+Else
+ For Each objMon In colMonitors
+ serial = ""
+ For i = 0 To UBound(objMon.SerialNumberID)
+  If objMon.SerialNumberID(i) <> 0 Then serial = serial & Chr(objMon.SerialNumberID(i))
+ Next
+ modelo = ""
+ For i = 0 To UBound(objMon.UserFriendlyName)
+  If objMon.UserFriendlyName(i) <> 0 Then modelo = modelo & Chr(objMon.UserFriendlyName(i))
+ Next
+ marca = ""
+ For i = 0 To UBound(objMon.ManufacturerName)
+  If objMon.ManufacturerName(i) <> 0 Then marca = marca & Chr(objMon.ManufacturerName(i))
+ Next
+ serial = Trim(serial)
+ modelo = Trim(modelo)
+ marca = Trim(marca)
+ If marca = "DEL" Then marca = "DELL"
+ If marca = "SAM" Then marca = "SAMSUNG"
+ If marca = "HPN" Then marca = "HP"
+ If serial <> "" Then
+  strMonitoresHTML = strMonitoresHTML & "&#128421; " & modelo & " (S/N: <b>" & serial & "</b>)<br>"
+  strMonitoresPlano = strMonitoresPlano & modelo & " [" & serial & "] | "
+ End If
+ Next
+End If
+On Error GoTo 0
+' Disco C (Espacio, Salud)
+strSaludDisco = "OK"
+strSaludColor = "#007D32"
+Set colDrives = objWMIService.ExecQuery("Select Status from Win32_DiskDrive")
+For Each objD In colDrives
+ If objD.Status <> "OK" Then 
+ strSaludDisco = "FALLA" 
+ strSaludColor = "#d32f2f"
+ End If
+Next
+' --- BLOQUE ALMACENAMIENTO MULTIDISCO ---
+strDiscosFisicosHTML = ""
+strDiscosFisicosPlano = ""
+discoSistemaIndex = -1
+On Error Resume Next
+Set colPartitions = objWMIService.ExecQuery("Select * from Win32_DiskPartition Where BootPartition = True")
+For Each objPart In colPartitions
+ discoSistemaIndex = objPart.DiskIndex
+Next
+Set colDrives = objWMIService.ExecQuery("Select Model, Size, Index from Win32_DiskDrive")
+For Each objDrive In colDrives
+ strType = "Disco"
+ Set objStorage = GetObject("winmgmts:\\.\root\Microsoft\Windows\Storage")
+ Set colPhys = objStorage.ExecQuery("Select MediaType from MSFT_PhysicalDisk where DeviceId='" & objDrive.Index & "'")
+ For Each objP In colPhys
+ If objP.MediaType = 3 Then strType = "HDD"
+ If objP.MediaType = 4 Then strType = "SSD"
+ Next
+ tamW = Round(objDrive.Size / 1073741824, 0)
+ If tamW > 900 Then 
+ tamC = "1 TB" 
+ ElseIf tamW > 440 Then 
+ tamC = "512 GB" 
+ ElseIf tamW > 220 Then 
+ tamC = "256 GB" 
+ ElseIf tamW > 110 Then 
+ tamC = "128 GB" 
+ Else 
+ tamC = tamW & " GB"
+ End If
+ strSimboloOS = "" : strLabelOS = "" : strColorT = "#555"
+ If objDrive.Index = discoSistemaIndex Then
+ strSimboloOS = "&#11088; " 
+ strLabelOS = " [SISTEMA]"
+ strColorT = "#007D32"
+ End If
+ strDiscosFisicosHTML = strDiscosFisicosHTML & strSimboloOS & "<b style='color:" & strColorT & ";'>[" & strType & "]</b> " & objDrive.Model & " (<b>" & tamC & "</b>)<br>"
+ strDiscosFisicosPlano = strDiscosFisicosPlano & "[" & strType & "] " & objDrive.Model & " (<b>" & tamC & "</b>)" & strLabelOS & " | "
+Next
+strParticionesHTML = "" : strParticionesPlano = ""
+Set colLog = objWMIService.ExecQuery("Select DeviceID, Size, FreeSpace from Win32_LogicalDisk Where DriveType=3")
+For Each objL In colLog
+ tP = Round(objL.Size / 1073741824, 0) : lP = Round(objL.FreeSpace / 1073741824, 1)
+ pU = Round(((objL.Size - objL.FreeSpace) / objL.Size) * 100, 1)
+ cU = "#333" : If pU >= 85 Then cU = "#d32f2f"
+ strParticionesHTML = strParticionesHTML & "<b>" & objL.DeviceID & "</b> " & lP & " GB libres de " & tP & " GB (<span style='color:" & cU & "; font-weight:bold;'>" & pU & "%</span>)<br>"
+ strParticionesPlano = strParticionesPlano & objL.DeviceID & " (" & pU & "% uso) | "
+Next
+On Error GoTo 0
+strDiscoPlano = strDiscosFisicosPlano & strParticionesPlano
+' Batería (Solo Laptops)
+pref = Left(computerName, 2)
+esLaptop = (pref = "ML" Or pref = "EL" Or pref = "SL")
+strFilaBateria = "" : strBateriaPlano = ""
+If esLaptop Then
+ On Error Resume Next
+ Set objWMIBat = GetObject("winmgmts:\\.\root\wmi")
+ cD = 0 : cA = 0
+ For Each oB In objWMIBat.ExecQuery("Select DesignedCapacity from BatteryStaticData"): cD = oB.DesignedCapacity : Next
+ For Each oB In objWMIBat.ExecQuery("Select FullChargedCapacity from BatteryFullChargedCapacity"): cA = oB.FullChargedCapacity : Next
+ cargaA = 0 : statusBat = "Desconectado"
+ Set colBat = objWMIService.ExecQuery("Select * from Win32_Battery")
+ For Each oB In colBat
+ cargaA = oB.EstimatedChargeRemaining
+ If oB.BatteryStatus = 2 Then statusBat = "Conectado" Else statusBat = "En Bateria"
+ Next
+ If cD > 0 Then
+ salN = Round((cA / cD) * 100, 0)
+ colS = "#007D32" : msgS = "Optima"
+ If salN < 70 Then colS = "#d32f2f" : msgS = "Desgastada"
+ strBateriaHTML = cargaA & "% (" & statusBat & ") - <b>Salud:</b> <span style='color:" & colS & "; font-weight:bold;'>" & salN & "% (" & msgS & ")</span>"
+ strBateriaPlano = "Bateria: " & cargaA & "% | Salud: " & salN & "%"
+ strFilaBateria = "<div class='row'><span class='label'>Bater&iacute;a:</span><span class='data'>" & strBateriaHTML & "</span></div>"
+ End If
+ On Error GoTo 0
+End If
+' ---3. RECOLECCIÓN DE OS, REINICIO E IDIOMA ---
+For Each objOS in objWMIService.ExecQuery("Select * from Win32_OperatingSystem")
+ caption = objOS.Caption 
+ buildNumber = CLng(objOS.BuildNumber)
+ Select Case objOS.OSLanguage
+ Case 1033: osLanguage = "en-US"
+ Case 2057: osLanguage = "en-GB"
+ Case 3082: osLanguage = "es-ES"
+ Case 9226: osLanguage = "es-CO"
+ Case 2058: osLanguage = "es-MX"
+ Case Else: osLanguage = "ID: " & objOS.OSLanguage
+ End Select
+ dtm = objOS.LastBootUpTime 
+ dAnio = Left(dtm, 4) : dMes = Mid(dtm, 5, 2) : dDia = Mid(dtm, 7, 2)
+ hRaw = CInt(Mid(dtm, 9, 2)) : mRaw = Mid(dtm, 11, 2)
+ ampm = "AM"
+ h12 = hRaw
+ If h12 >= 12 Then
+ ampm = "PM"
+ If h12 > 12 Then h12 = h12 - 12
+ End If
+ If h12 = 0 Then h12 = 12
+ fechaHoraStr = dDia & "/" & dMes & "/" & dAnio & " - " & h12 & ":" & mRaw & " " & ampm
+ dtBootDate = DateSerial(dAnio, dMes, dDia) + TimeSerial(hRaw, CInt(mRaw), 0)
+ diasSin = DateDiff("d", dtBootDate, Now)
+ lastBootHTML = fechaHoraStr
+ lastBootPlano = fechaHoraStr
+ If diasSin >= 30 Then 
+ lastBootHTML = fechaHoraStr & " <span style='color:#d32f2f; font-weight:bold;'>(Reinicio Necesario)</span>"
+ lastBootPlano = fechaHoraStr & " (REINICIO NECESARIO)"
+ End If
+Next
+oReg.GetDWORDValue HKEY_LOCAL_MACHINE,strKeyPath,"UBR",dwValueUBR 
+oReg.GetStringValue HKEY_LOCAL_MACHINE,strKeyPath,"DisplayVersion",strDisplayVer
+SO = caption & " " & strDisplayVer & " (" & buildNumber & "." & dwValueUBR & ")"
+' Antivirus KES 12
+strAVNombre = "No detectado" : strAVVersion = "---" : avNecesitaActualizar = False
+strAVEstado = "<span style='color:#d32f2f; font-weight:bold;'>No detectado</span>"
+strAVEstadoPlano = "No detectado"
+On Error Resume Next
+Set colAV = GetObject("winmgmts:\\.\root\SecurityCenter2").ExecQuery("Select * from AntiVirusProduct")
+For Each objAV In colAV
+ If InStr(LCase(objAV.displayName), "kaspersky") > 0 Then
+ strAVNombre = Replace(objAV.displayName, "Kaspersky Endpoint Security", "KES")
+ stateHex = Right("000000" & Hex(objAV.productState), 6)
+ If Mid(stateHex, 3, 2) = "10" Or Mid(stateHex, 3, 2) = "11" Then 
+  strAVEstado = "<span style='color:#007D32; font-weight:bold;'>Activado (Protegido)</span>"
+  strAVEstadoPlano = "Activado (Protegido)"
+ Else 
+  strAVEstado = "<span style='color:#d32f2f; font-weight:bold;'>Suspendido (Riesgo)</span>"
+  strAVEstadoPlano = "Suspendido (Riesgo)"
+ End If
+ End If
+Next
+arrPaths = Array("SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall")
+For Each strP In arrPaths
+ oReg.EnumKey HKEY_LOCAL_MACHINE, strP, arrSubKeys
+ If Not IsNull(arrSubKeys) Then
+ For Each subkey In arrSubKeys
+  oReg.GetStringValue HKEY_LOCAL_MACHINE, strP & "\" & subkey, "DisplayName", sN
+  If InStr(LCase(sN), "kaspersky") > 0 Then
+  oReg.GetStringValue HKEY_LOCAL_MACHINE, strP & "\" & subkey, "DisplayVersion", sV
+  If Left(sV, 3) = "12." Then
+   strAVVersion = sV
+   Dim arrVer : arrVer = Split(sV, ".")
+   If UBound(arrVer) >= 1 Then
+    Dim verMayor : verMayor = CInt(arrVer(0))
+    Dim verMenor : verMenor = CInt(arrVer(1))
+    ' Necesita actualizar solo si la version menor es estrictamente menor a 8
+    ' Ej: 12.0-12.7 => Actualizar | 12.8, 12.12 => OK
+    If verMayor = 12 And verMenor < 8 Then avNecesitaActualizar = True
+   End If
+   Exit For
+  End If
+  End If
+ Next
+ End If
+Next
+strAVVersionHTML = strAVVersion
+If avNecesitaActualizar Then strAVVersionHTML = strAVVersion & " <span style='color:#d32f2f; font-weight:bold;'>(Actualizar)</span>"
+strAVHTML = strAVNombre & " [" & strAVVersionHTML & "] - " & strAVEstado
+strAVPlano = strAVNombre & " [" & strAVVersion & "] - " & strAVEstadoPlano
+' --- BLOQUE RED AVANZADA ---
+strIP = ""
+strMAC = ""
+strGateway = "No detectado"
+Set colNet = objWMIService.ExecQuery("SELECT IPAddress, MACAddress, DefaultIPGateway FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled = True")
+For Each objItem In colNet
+ esFiltroMonomeros = False
+ tempIPs = ""
+ If IsArray(objItem.IPAddress) Then 
+ For Each addr In objItem.IPAddress 
+  If Left(addr, 4) = "172." Then 
+  tempIPs = tempIPs & addr & "<br>"
+  esFiltroMonomeros = True
+  End If
+ Next 
+ End If
+ If esFiltroMonomeros Then
+ strIP = strIP & tempIPs
+ strMAC = strMAC & objItem.MACAddress & "<br>"
+ If Not IsNull(objItem.DefaultIPGateway) Then 
+  strGateway = objItem.DefaultIPGateway(0)
+ End If
+ End If
+Next
+If strIP = "" Then strIP = "<span style='color:#d32f2f; font-weight:bold;'>Fuera de Red Corporativa</span>"
+If strMAC = "" Then strMAC = "No detectada"
+' VPN
+strVPNHTML = "" : encontradoVPN = False
+For Each strP In arrPaths
+ oReg.EnumKey HKEY_LOCAL_MACHINE, strP, vSubKeys
+ If Not IsNull(vSubKeys) Then
+ For Each sk In vSubKeys
+  oReg.GetStringValue HKEY_LOCAL_MACHINE, strP & "\" & sk, "DisplayName", vN
+  If InStr(LCase(vN), "forticlient") > 0 Then
+  oReg.GetStringValue HKEY_LOCAL_MACHINE, strP & "\" & sk, "DisplayVersion", vV
+  strVPNHTML = vV
+  encontradoVPN = True : Exit For
+  End If
+ Next
+ End If
+Next
+strFilaVPN = "" : If esLaptop Then
+ If Not encontradoVPN Then strVPNHTML = "<span style='color:#d32f2f; font-weight:bold;'>No Instalada</span>"
+ strFilaVPN = "<div class='row'><span class='label'>VPN FortiClient:</span><span class='data'>" & strVPNHTML & "</span></div>"
+End If
+' BitLocker y Licencia
+strFilaBit = "" : If buildNumber >= 10240 And esLaptop Then
+ btSt = CreateObject("Shell.Application").NameSpace("C:").Self.ExtendedProperty("System.Volume.BitLockerProtection")
+ If btSt = 1 Then strBitL = "<span style='color:#007D32; font-weight:bold;'>Activado (Protegido)</span>" Else strBitL = "<span style='color:#d32f2f; font-weight:bold;'>Suspendido (Riesgo)</span>"
+ strFilaBit = "<div class='row'><span class='label'>BitLocker:</span><span class='data'>" & strBitL & "</span></div>"
+End If
+strWinLic = "No Activado" : strLicColor = "#d32f2f"
+For Each objL In objWMIService.ExecQuery("Select LicenseStatus from SoftwareLicensingProduct Where PartialProductKey IS NOT NULL AND ApplicationID = '55c92734-d682-4d71-983e-d6ec3f16059f'")
+ If objL.LicenseStatus = 1 Then strWinLic = "Activado" : strLicColor = "#007D32"
+Next
+
+Function ObtenerDatosCertificadoUsuario()
+ Dim info, sh, ex, cmd, salida, partes, i
+ ReDim info(6)
+ For i = 0 To 6
+  info(i) = "N/D"
+ Next
+
+ On Error Resume Next
+ Set sh = CreateObject("WScript.Shell")
+ cmd = "powershell -NoProfile -ExecutionPolicy Bypass -Command " & Chr(34) & _
+       "$ErrorActionPreference='SilentlyContinue'; " & _
+       "$cert = Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date) } | Sort-Object NotAfter -Descending | Select-Object -First 1; " & _
+       "if ($cert) { " & _
+       "  $cn = ($cert.Subject -split ',\s*' | Where-Object { $_ -like 'CN=*' } | Select-Object -First 1); " & _
+       "  if ($cn) { $cn = $cn.Substring(3) } else { $cn = $cert.Subject }; " & _
+       "  $nb = $cert.NotBefore.ToString('dd/MM/yyyy HH:mm'); " & _
+       "  $na = $cert.NotAfter.ToString('dd/MM/yyyy HH:mm'); " & _
+       "  Write-Output ($cn + '|' + $cert.Subject + '|' + $cert.Issuer + '|' + $cert.SerialNumber + '|' + $cert.Thumbprint + '|' + $nb + '|' + $na) " & _
+       "}" & Chr(34)
+ Set ex = sh.Exec(cmd)
+ If Err.Number = 0 Then
+  salida = Trim(ex.StdOut.ReadAll())
+  If InStr(salida, "|") > 0 Then
+   partes = Split(salida, "|")
+   If UBound(partes) >= 6 Then
+    For i = 0 To 6
+     info(i) = CStr(partes(i))
+    Next
+   End If
+  End If
+ End If
+ On Error GoTo 0
+
+ ObtenerDatosCertificadoUsuario = info
+End Function
+
+' ==============================================================================
+' --- NUEVO: FUNCIÓN PARA GENERAR PDF DE REPORTE DE MANTENIMIENTO ---
+' Genera/actualiza un VBS auxiliar con los datos ya embebidos.
+' Usa Microsoft Word (COM) - compatible con Office 2013 64-bit en adelante.
+' ==============================================================================
+Function GenerarReporteMantenimiento()
+ Dim strFecha, strTipoEquipo, strVPNPlano
+ Dim strPDFPath, strAuxPath
+ Dim fsoAux, fAux, oShell
+ Dim L, Q, s
+ Dim certInfo
+
+ Dim hora24, hora12, sufijoAMPM
+ hora24 = Hour(Now)
+ hora12 = hora24 Mod 12
+ If hora12 = 0 Then hora12 = 12
+ sufijoAMPM = "AM"
+ If hora24 >= 12 Then sufijoAMPM = "PM"
+ strFecha      = Day(Now) & "/" & Month(Now) & "/" & Year(Now) & " - " & Right("0" & hora12,2) & ":" & Right("0" & Minute(Now),2) & " " & sufijoAMPM
+ strTipoEquipo = "PC"
+If esLaptop Then strTipoEquipo = "Portatil"
+If Left(UCase(computerName),2)="MW" Or Left(UCase(computerName),2)="EW" Or Left(UCase(computerName),2)="SW" Then strTipoEquipo = "Workstation"
+ strVPNPlano   = "N/A"
+ If esLaptop Then
+  If encontradoVPN Then strVPNPlano = strVPNHTML Else strVPNPlano = "No Instalada"
+ End If
+ certInfo = ObtenerDatosCertificadoUsuario()
+
+ strPDFPath = CreateObject("WScript.Shell").ExpandEnvironmentStrings("%USERPROFILE%\Reporte_Mantenimiento_" & computerName & ".pdf")
+ strAuxPath = CreateObject("WScript.Shell").ExpandEnvironmentStrings("%TEMP%") & "\gen_reporte_monomeros.vbs"
+
+ L = Chr(13) & Chr(10)
+ Q = Chr(34)
+ s = ""
+
+ ' Limpiar datos - solo eliminar saltos de línea que romperían el CSV
+ Dim dFecha    : dFecha    = strFecha
+ Dim dResp     : dResp     = Replace(Replace(fullName,           Chr(13),""), Chr(10),"")
+ Dim dOper     : dOper     = Replace(Replace(userInfo,           Chr(13),""), Chr(10),"")
+ Dim dMarca    : dMarca    = Replace(Replace(manufacturer,       Chr(13),""), Chr(10),"")
+ Dim dModelo   : dModelo   = Replace(Replace(model,              Chr(13),""), Chr(10),"")
+ Dim dNombre   : dNombre   = Replace(Replace(computerName,       Chr(13),""), Chr(10),"")
+ Dim dSerial   : dSerial   = Replace(Replace(serviceTag,         Chr(13),""), Chr(10),"")
+ Dim dSO       : dSO       = Replace(Replace(SO,                 Chr(13),""), Chr(10),"")
+ Dim dAVNom    : dAVNom    = Replace(Replace(strAVNombre,        Chr(13),""), Chr(10),"")
+ Dim dAVVer    : dAVVer    = Replace(Replace(strAVVersion,       Chr(13),""), Chr(10),"")
+ Dim dAVEst    : dAVEst    = Replace(Replace(strAVEstadoPlano,   Chr(13),""), Chr(10),"")
+ Dim dVPN      : dVPN      = Replace(Replace(strVPNPlano,        Chr(13),""), Chr(10),"")
+ Dim dMon      : dMon      = Replace(Replace(strMonitoresPlano,  Chr(13),""), Chr(10),"")
+ Dim dSMART    : dSMART    = Replace(Replace(strSaludDisco,      Chr(13),""), Chr(10),"")
+ Dim dRein     : dRein     = Replace(Replace(lastBootPlano,      Chr(13),""), Chr(10),"")
+ Dim dTipo     : dTipo     = strTipoEquipo
+ Dim dPDF      : dPDF      = strPDFPath
+ Dim dCertCN   : dCertCN   = Replace(Replace(CStr(certInfo(0)), Chr(13),""), Chr(10),"")
+ Dim dCertSubj : dCertSubj = Replace(Replace(CStr(certInfo(1)), Chr(13),""), Chr(10),"")
+ Dim dCertIss  : dCertIss  = Replace(Replace(CStr(certInfo(2)), Chr(13),""), Chr(10),"")
+ Dim dCertSer  : dCertSer  = Replace(Replace(CStr(certInfo(3)), Chr(13),""), Chr(10),"")
+ Dim dCertTh   : dCertTh   = Replace(Replace(CStr(certInfo(4)), Chr(13),""), Chr(10),"")
+ Dim dCertNB   : dCertNB   = Replace(Replace(CStr(certInfo(5)), Chr(13),""), Chr(10),"")
+ Dim dCertNA   : dCertNA   = Replace(Replace(CStr(certInfo(6)), Chr(13),""), Chr(10),"")
+ Dim dCPU      : dCPU      = Replace(Replace(strCPUPlano, Chr(13),""), Chr(10),"")
+ Dim dRAM      : dRAM      = CStr(totalRAM) & " GB"
+ Dim dSlots    : dSlots    = Replace(Replace(strSlotsPlano, Chr(13),""), Chr(10),"")
+ Dim dDiscos   : dDiscos   = Replace(Replace(Replace(Replace(strDiscosFisicosPlano, "<b>", ""), "</b>", ""), Chr(13),""), Chr(10),"")
+ Dim dParts    : dParts    = Replace(Replace(strParticionesPlano, Chr(13),""), Chr(10),"")
+ Dim dBat      : dBat      = Replace(Replace(strBateriaPlano, Chr(13),""), Chr(10),"")
+ If Trim(dBat) = "" Then dBat = "N/A"
+
+ ' Guardar datos en archivo separado usando Chr(1) como separador seguro
+ Dim strDatosPath : strDatosPath = CreateObject("WScript.Shell").ExpandEnvironmentStrings("%TEMP%") & "\datos_reporte.dat"
+ Dim SEP : SEP = Chr(1)
+ Dim fsoDat : Set fsoDat = CreateObject("Scripting.FileSystemObject")
+ Dim fDat : Set fDat = fsoDat.CreateTextFile(strDatosPath, True, False)
+ fDat.Write dFecha  & SEP & dResp   & SEP & dOper   & SEP & dMarca  & SEP & _
+            dModelo & SEP & dNombre & SEP & dSerial  & SEP & dSO     & SEP & _
+            dAVNom  & SEP & dAVVer  & SEP & dAVEst   & SEP & dVPN    & SEP & _
+           dMon    & SEP & dSMART  & SEP & dRein     & SEP & dTipo   & SEP & dPDF & SEP & _
+           dCertCN & SEP & dCertSubj & SEP & dCertIss & SEP & dCertSer & SEP & dCertTh & SEP & dCertNB & SEP & dCertNA & SEP & _
+           dCPU & SEP & dRAM & SEP & dSlots & SEP & dDiscos & SEP & dParts & SEP & dBat & SEP & dSerial
+ fDat.Close
+
+ ' ============================================================
+ ' SCRIPT AUXILIAR - encabezado y constantes
+ ' ============================================================
+ s = s & "Const wdAlignParagraphCenter = 1" & L
+ s = s & "Const wdAlignParagraphLeft   = 0" & L
+ s = s & "Const wdLineStyleSingle      = 1" & L
+ s = s & "Const wdColorGreen      = 510976"   & L
+ s = s & "Const wdColorLightGreen = 13434828" & L
+ s = s & "Const wdColorGray       = 15921906" & L
+s = s & "Const wdColorRed        = 255"      & L
+ s = s & "Const wdColorWhite      = 16777215" & L
+ s = s & "Const wdColorBlack      = 0"        & L
+ s = s & "Const wdCellAlignVerticalCenter = 1" & L
+ s = s & "Const wdExportFormatPDF = 17"       & L
+ s = s & "" & L
+
+ ' Variables de datos - leídas desde archivo .dat (evita problemas con caracteres especiales)
+ Dim strDatosPathAux : strDatosPathAux = CreateObject("WScript.Shell").ExpandEnvironmentStrings("%TEMP%") & "\datos_reporte.dat"
+ s = s & "Dim fsoDat : Set fsoDat=CreateObject(" & Q & "Scripting.FileSystemObject" & Q & ")" & L
+ s = s & "Dim fDat : Set fDat=fsoDat.OpenTextFile(" & Q & strDatosPathAux & Q & ",1)" & L
+ s = s & "Dim arrD : arrD=Split(fDat.ReadAll(),Chr(1))" & L
+ s = s & "fDat.Close" & L
+ s = s & "strFecha       = arrD(0)"  & L
+ s = s & "strResponsable = arrD(1)"  & L
+ s = s & "strOperadoPor  = arrD(2)"  & L
+ s = s & "strMarca       = arrD(3)"  & L
+ s = s & "strModelo      = arrD(4)"  & L
+ s = s & "strNombreEq    = arrD(5)"  & L
+ s = s & "strSerial      = arrD(6)"  & L
+ s = s & "strSO          = arrD(7)"  & L
+ s = s & "strAVNom2      = arrD(8)"  & L
+ s = s & "strAVVer2      = arrD(9)"  & L
+ s = s & "strAVEst2      = arrD(10)" & L
+ s = s & "strVPN2        = arrD(11)" & L
+ s = s & "strMon2        = arrD(12)" & L
+ s = s & "strSMART2      = arrD(13)" & L
+ s = s & "strRein2       = arrD(14)" & L
+ s = s & "strTipo2       = arrD(15)" & L
+ s = s & "strPDFPath     = arrD(16)" & L
+s = s & "strCertCN      = arrD(17)" & L
+s = s & "strCertSubj    = arrD(18)" & L
+s = s & "strCertIss     = arrD(19)" & L
+s = s & "strCertSer     = arrD(20)" & L
+s = s & "strCertThumb   = arrD(21)" & L
+s = s & "strCertNB      = arrD(22)" & L
+s = s & "strCertNA      = arrD(23)" & L
+s = s & "strCPU2        = arrD(24)" & L
+s = s & "strRAM2        = arrD(25)" & L
+s = s & "strSlots2      = arrD(26)" & L
+s = s & "strDiscos2     = arrD(27)" & L
+s = s & "strPart2       = arrD(28)" & L
+s = s & "strBat2        = arrD(29)" & L
+s = s & "strSerialHW2   = arrD(30)" & L
+s = s & "strCertThumbL1 = strCertThumb" & L
+s = s & "strCertThumbL2 = " & Q & Q & L
+s = s & "If Len(strCertThumb) > 0 Then" & L
+s = s & " pHuella = Int((Len(strCertThumb)+1)/2)" & L
+s = s & " strCertThumbL1 = Left(strCertThumb,pHuella)" & L
+s = s & " strCertThumbL2 = Mid(strCertThumb,pHuella+1)" & L
+s = s & "End If" & L
+ s = s & "" & L
+
+ ' Checks automaticos
+s = s & "boxOff=ChrW(9744) : boxOn=ChrW(9745)" & L
+s = s & "avSI=boxOn : avNO=boxOff" & L
+s = s & "If strAVEst2=" & Q & "Activado" & Q & " Then avSI=boxOn : avNO=boxOff" & L
+s = s & "vpnSI=boxOff : vpnNO=boxOn" & L
+s = s & "If strVPN2<>" & Q & "No Instalada" & Q & " And strVPN2<>" & Q & "N/A" & Q & " Then vpnSI=boxOn : vpnNO=boxOff" & L
+s = s & "diagSI=boxOff : diagNO=boxOn" & L
+s = s & "If strSMART2=" & Q & "OK" & Q & " Then diagSI=boxOn : diagNO=boxOff" & L
+s = s & "tipoPC=" & Q & "PC " & Q & " & boxOff : If strTipo2=" & Q & "PC" & Q & " Then tipoPC=" & Q & "PC " & Q & " & boxOn" & L
+s = s & "tipoWS=" & Q & "Workstation " & Q & " & boxOff : If strTipo2=" & Q & "Workstation" & Q & " Then tipoWS=" & Q & "Workstation " & Q & " & boxOn" & L
+s = s & "tipoLap=" & Q & "Portatil " & Q & " & boxOff : If strTipo2=" & Q & "Portatil" & Q & " Then tipoLap=" & Q & "Portatil " & Q & " & boxOn" & L
+ s = s & "" & L
+
+ ' ============================================================
+ ' Iniciar Word
+ ' ============================================================
+ s = s & "On Error Resume Next" & L
+ s = s & "Set oWord=CreateObject(" & Q & "Word.Application" & Q & ")" & L
+ s = s & "If Err.Number<>0 Then MsgBox " & Q & "No se pudo abrir Word." & Q & ",16," & Q & "Error" & Q & " : WScript.Quit" & L
+ s = s & "On Error GoTo 0" & L
+ s = s & "oWord.Visible=False" & L
+ s = s & "Set oDoc=oWord.Documents.Add()" & L
+ s = s & "With oDoc.PageSetup" & L
+ s = s & " .PageWidth=oWord.CentimetersToPoints(21)" & L
+ s = s & " .PageHeight=oWord.CentimetersToPoints(29.7)" & L
+ s = s & " .TopMargin=oWord.CentimetersToPoints(1.5)" & L
+ s = s & " .BottomMargin=oWord.CentimetersToPoints(1.5)" & L
+ s = s & " .LeftMargin=oWord.CentimetersToPoints(1.5)" & L
+ s = s & " .RightMargin=oWord.CentimetersToPoints(1.5)" & L
+ s = s & "End With" & L
+ s = s & "" & L
+
+ ' Función auxiliar para aplicar borde a tabla
+ s = s & "Sub SetBorder(t)" & L
+ s = s & " t.Borders.InsideLineStyle=wdLineStyleSingle" & L
+ s = s & " t.Borders.OutsideLineStyle=wdLineStyleSingle" & L
+ s = s & "End Sub" & L
+ s = s & "" & L
+
+ ' Función auxiliar para celda con fondo verde y texto blanco
+ s = s & "Sub CeldaVerde(cel, txt, negrita)" & L
+ s = s & " cel.Shading.BackgroundPatternColor=RGB(0,110,56)" & L
+ s = s & " cel.VerticalAlignment=wdCellAlignVerticalCenter" & L
+ s = s & " cel.Range.Text=txt" & L
+ s = s & " cel.Range.Font.Bold=negrita" & L
+ s = s & " cel.Range.Font.Size=9" & L
+ s = s & " cel.Range.Font.Color=wdColorWhite" & L
+ s = s & "End Sub" & L
+ s = s & "" & L
+
+ ' ============================================================
+ ' ENCABEZADO - tabla 1 fila x 3 columnas
+ ' ============================================================
+ s = s & "Set oTbl=oDoc.Tables.Add(oDoc.Content,1,3)" & L
+ s = s & "oTbl.PreferredWidthType=2 : oTbl.PreferredWidth=100" & L
+s = s & "oTbl.Columns(1).PreferredWidthType=2 : oTbl.Columns(1).PreferredWidth=30" & L
+s = s & "oTbl.Columns(2).PreferredWidthType=2 : oTbl.Columns(2).PreferredWidth=60" & L
+s = s & "oTbl.Columns(3).PreferredWidthType=2 : oTbl.Columns(3).PreferredWidth=10" & L
+s = s & "oTbl.Rows(1).HeightRule=1 : oTbl.Rows(1).Height=oWord.CentimetersToPoints(2)" & L
+ s = s & "With oTbl.Cell(1,1)" & L
+s = s & " .Shading.BackgroundPatternColor=wdColorWhite" & L
+ s = s & " .VerticalAlignment=wdCellAlignVerticalCenter" & L
+s = s & " .Range.Text=" & Q & "MONOMEROS" & Q & " & Chr(13) & " & Q & "Filial de Pequiven" & Q & L
+s = s & " .Range.Paragraphs(1).Range.Font.Bold=True" & L
+s = s & " .Range.Paragraphs(1).Range.Font.Name=" & Q & "Arial Black" & Q & L
+s = s & " .Range.Paragraphs(1).Range.Font.Size=18" & L
+s = s & " .Range.Paragraphs(1).Range.Font.Color=RGB(0,110,56)" & L
+s = s & " .Range.Paragraphs(2).Range.Font.Bold=False" & L
+s = s & " .Range.Paragraphs(2).Range.Font.Name=" & Q & "Calibri" & Q & L
+s = s & " .Range.Paragraphs(2).Range.Font.Size=10" & L
+s = s & " .Range.Paragraphs(2).Range.Font.Color=RGB(95,95,95)" & L
+s = s & " .Range.Paragraphs(2).Range.Font.Italic=True" & L
+s = s & " .Range.Paragraphs(1).Format.SpaceAfter=0" & L
+s = s & " .Range.Paragraphs(2).Format.SpaceBefore=0 : .Range.Paragraphs(2).Format.SpaceAfter=0" & L
+s = s & " Set rPQ=.Range.Paragraphs(2).Range.Duplicate" & L
+s = s & " With rPQ.Find" & L
+s = s & "  .ClearFormatting : .Text=" & Q & "Pequiven" & Q & " : .Forward=True : .Wrap=0" & L
+s = s & " End With" & L
+s = s & " If rPQ.Find.Execute Then rPQ.Font.Color=RGB(170,25,25) : rPQ.Font.Bold=True : rPQ.Font.Italic=False : rPQ.Font.Size=11" & L
+ s = s & " .Range.ParagraphFormat.Alignment=wdAlignParagraphCenter" & L
+ s = s & "End With" & L
+ s = s & "With oTbl.Cell(1,2)" & L
+s = s & " .Shading.BackgroundPatternColor=wdColorWhite" & L
+ s = s & " .VerticalAlignment=wdCellAlignVerticalCenter" & L
+s = s & " .Range.Text=" & Q & "CHECK LIST MANTENIMIENTO DE EQUIPOS DE COMPUTO" & Q & " & Chr(13) & " & Q & "ESTACIONES DE TRABAJO" & Q & L
+ s = s & " .Range.Font.Bold=True : .Range.Font.Size=10" & L
+ s = s & " .Range.ParagraphFormat.Alignment=wdAlignParagraphCenter" & L
+ s = s & "End With" & L
+ s = s & "With oTbl.Cell(1,3)" & L
+s = s & " .Shading.BackgroundPatternColor=wdColorWhite" & L
+ s = s & " .VerticalAlignment=wdCellAlignVerticalCenter" & L
+ s = s & " .Range.Text=" & Q & "Ver 1.2026" & Q & L
+ s = s & " .Range.Font.Size=9" & L
+ s = s & " .Range.ParagraphFormat.Alignment=wdAlignParagraphCenter" & L
+ s = s & "End With" & L
+  ' Bordes del encabezado: borde exterior completo, divisores internos visibles
+ s = s & "oTbl.Borders.OutsideLineStyle=wdLineStyleSingle" & L
+ s = s & "oTbl.Borders.OutsideLineWidth=6" & L
+ s = s & "oTbl.Borders.OutsideColor=wdColorBlack" & L
+ s = s & "oTbl.Borders.InsideLineStyle=wdLineStyleSingle" & L
+ s = s & "oTbl.Borders.InsideLineWidth=6" & L
+ s = s & "oTbl.Borders.InsideColor=wdColorBlack" & L
+ s = s & "" & L
+ 's = s & "SetBorder oTbl" & L
+'s = s & "oTbl.Cell(1,1).Borders(2).LineStyle=0" & L
+'s = s & "oTbl.Cell(1,2).Borders(1).LineStyle=0" & L
+'s = s & "oTbl.Cell(1,1).Borders(1).LineStyle=wdLineStyleSingle : oTbl.Cell(1,1).Borders(1).LineWidth=12 : oTbl.Cell(1,1).Borders(1).Color=wdColorGreen" & L
+'s = s & "oTbl.Cell(1,2).Borders(3).LineStyle=wdLineStyleSingle : oTbl.Cell(1,2).Borders(3).LineWidth=12 : oTbl.Cell(1,2).Borders(3).Color=wdColorGreen" & L
+' s = s & "" & L
+
+ ' ============================================================
+ ' DATOS GENERALES - tabla 4 filas x 4 columnas
+ ' ============================================================
+ s = s & "oDoc.Content.InsertAfter Chr(13)" & L
+ s = s & "Set oTbl=oDoc.Tables.Add(oDoc.Paragraphs.Last.Range,4,4)" & L
+ s = s & "oTbl.PreferredWidthType=2 : oTbl.PreferredWidth=100" & L
+ s = s & "Dim gd(3,3)" & L
+s = s & "gd(0,0)=" & Q & "Fecha del Mantenimiento:    " & Q & "   : gd(0,1)=strFecha : gd(0,2)=" & Q & Q & " : gd(0,3)=" & Q & Q & L
+s = s & "gd(1,0)=" & Q & "Operado por:" & Q & " : gd(1,1)=strOperadoPor : gd(1,2)=" & Q & "Operado por el Responsable:" & Q & " : gd(1,3)=" & Q & "SI " & Q & " & boxOff & " & Q & "  NO " & Q & " & boxOff" & L
+s = s & "gd(2,0)=" & Q & "Responsable del Equipo:" & Q & " : gd(2,1)=" & Q & "" & Q & " : gd(2,2)=" & Q & "Nombre Soporte Tecnico:" & Q & " : gd(2,3)=" & Q & "" & Q & L
+s = s & "gd(3,0)=" & Q & "Ciudad:" & Q & " : gd(3,1)=" & Q & "" & Q & " : gd(3,2)=" & Q & Q & " : gd(3,3)=" & Q & Q & L
+ s = s & "Dim gr,gc" & L
+ s = s & "For gr=0 To 3" & L
+ s = s & " For gc=0 To 3" & L
+ s = s & "  With oTbl.Cell(gr+1,gc+1)" & L
+ s = s & "   .VerticalAlignment=wdCellAlignVerticalCenter" & L
+ s = s & "   .Range.Text=gd(gr,gc)" & L
+ s = s & "   .Range.Font.Size=9" & L
+ s = s & "   If gc=0 Or gc=2 Then" & L
+ s = s & "    .Range.Font.Bold=True" & L
+ s = s & "   Else" & L
+ s = s & "    .Range.Font.Bold=False" & L
+ s = s & "   End If" & L
+ s = s & "  End With" & L
+ s = s & " Next" & L
+ s = s & "Next" & L
+ s = s & "SetBorder oTbl" & L
+ s = s & "" & L
+
+ ' ============================================================
+ ' SECCIÓN 1: DATOS DEL EQUIPO - tabla 4 filas x 2 columnas
+ ' (sin Merge para evitar error 800A1735)
+ ' ============================================================
+ s = s & "oDoc.Content.InsertAfter Chr(13)" & L
+ s = s & "Set oPar=oDoc.Paragraphs.Last" & L
+ s = s & "oPar.Range.Text=" & Q & "1. DATOS DEL EQUIPO" & Q & L
+ ' Título en negrita
+ s = s & "oPar.Range.Font.Bold=True : oPar.Range.Font.Size=10 : oPar.Range.Font.Color=wdColorBlack" & L
+ 
+ s = s & "oDoc.Content.InsertAfter Chr(13)" & L
+ s = s & "Set oTbl=oDoc.Tables.Add(oDoc.Paragraphs.Last.Range,3,1)" & L
+ s = s & "oTbl.PreferredWidthType=2 : oTbl.PreferredWidth=100" & L
+ s = s & "oTbl.Range.Font.Bold=False" & L ' Reset general para la tabla
+
+  ' --- Función para aplicar negrita a un texto específico dentro de una celda ---
+ s = s & "Sub PonerNegrita(rng, buscar)" & L
+ s = s & "  inicio = InStr(rng.Text, buscar)" & L
+ s = s & "  If inicio > 0 Then" & L
+ s = s & "    oDoc.Range(rng.Start + inicio - 1, rng.Start + inicio + Len(buscar) - 1).Font.Bold = True" & L
+ s = s & "  End If" & L
+ s = s & "End Sub" & L
+
+ ' CELDA 1: Marca, Modelo, Nombre
+ s = s & "With oTbl.Cell(1,1).Range" & L
+ s = s & " .Text=" & Q & "Marca: " & Q & " & strMarca & " & Q & "     |     Modelo: " & Q & " & strModelo & " & Q & "     |     Nombre del equipo: " & Q & " & strNombreEq" & L
+ s = s & " .Font.Size=9 : .Font.Bold=False" & L
+ s = s & "End With" & L
+ s = s & "PonerNegrita oTbl.Cell(1,1).Range, " & Q & "Marca:" & Q & L
+ s = s & "PonerNegrita oTbl.Cell(1,1).Range, " & Q & "Modelo:" & Q & L
+ s = s & "PonerNegrita oTbl.Cell(1,1).Range, " & Q & "Nombre del equipo:" & Q & L
+
+' CELDA 2: Serial, Sistema Operativo
+ s = s & "With oTbl.Cell(2,1).Range" & L
+ s = s & " .Text=" & Q & "Serial: " & Q & " & strSerial & " & Q & "     |     Sistema Operativo: " & Q & " & strSO & " & Q & " [" & osLanguage & "]" & Q & L
+ s = s & " .Font.Size=9 : .Font.Bold=False" & L
+ s = s & "End With" & L
+ s = s & "PonerNegrita oTbl.Cell(2,1).Range, " & Q & "Serial:" & Q & L
+ s = s & "PonerNegrita oTbl.Cell(2,1).Range, " & Q & "Sistema Operativo:" & Q & L
+
+ ' CELDA 3: Tipo de equipo
+ s = s & "With oTbl.Cell(3,1).Range" & L
+ s = s & " .Text=" & Q & "Tipo de equipo: " & Q & " & tipoPC & " & Q & " " & Q & " & tipoLap & " & Q & " " & Q & " & tipoWS & " & Q & "     |     Otro: __________________" & Q & L
+ s = s & " .Font.Size=9 : .Font.Bold=False" & L
+ s = s & "End With" & L
+ s = s & "PonerNegrita oTbl.Cell(3,1).Range, " & Q & "Tipo de equipo:" & Q & L
+ s = s & "PonerNegrita oTbl.Cell(3,1).Range, " & Q & "Otro:" & Q & L
+
+ s = s & "SetBorder oTbl" & L
+
+
+ ' ============================================================
+ ' SECCIÓN 2: CHECKLIST - tabla 10 filas x 5 columnas
+ ' ============================================================
+ s = s & "oDoc.Content.InsertAfter Chr(13)" & L
+ s = s & "Set oPar=oDoc.Paragraphs.Last" & L
+ s = s & "oPar.Range.Text=" & Q & "2. CHECKLIST DE MANTENIMIENTO" & Q & L
+ s = s & "oPar.Range.Font.Bold=True : oPar.Range.Font.Size=10 : oPar.Range.Font.Color=wdColorBlack" & L
+ s = s & "oDoc.Content.InsertAfter Chr(13)" & L
+ s = s & "Set oTbl=oDoc.Tables.Add(oDoc.Paragraphs.Last.Range,10,5)" & L
+ s = s & "oTbl.PreferredWidthType=2 : oTbl.PreferredWidth=100" & L
+ s = s & "oTbl.Columns(1).PreferredWidthType=2 : oTbl.Columns(1).PreferredWidth=6" & L
+ s = s & "oTbl.Columns(2).PreferredWidthType=2 : oTbl.Columns(2).PreferredWidth=40" & L
+ s = s & "oTbl.Columns(3).PreferredWidthType=2 : oTbl.Columns(3).PreferredWidth=7" & L
+ s = s & "oTbl.Columns(4).PreferredWidthType=2 : oTbl.Columns(4).PreferredWidth=7" & L
+ s = s & "oTbl.Columns(5).PreferredWidthType=2 : oTbl.Columns(5).PreferredWidth=40" & L
+ ' Fila 1: tipo mantenimiento (5 celdas independientes)
+ s = s & "CeldaVerde oTbl.Cell(1,1)," & Q & "Tipo:" & Q & ",True" & L
+s = s & "CeldaVerde oTbl.Cell(1,2)," & Q & "Fisico (En Sitio) " & Q & " & boxOff,True" & L
+ s = s & "CeldaVerde oTbl.Cell(1,3)," & Q & Q & ",False" & L
+ s = s & "CeldaVerde oTbl.Cell(1,4)," & Q & Q & ",False" & L
+s = s & "CeldaVerde oTbl.Cell(1,5)," & Q & "Logico (Remoto) " & Q & " & boxOff,True" & L
+ ' Fila 2: cabecera columnas
+ s = s & "CeldaVerde oTbl.Cell(2,1)," & Q & "Item" & Q & ",True" & L
+ s = s & "CeldaVerde oTbl.Cell(2,2)," & Q & "Actividad" & Q & ",True" & L
+ s = s & "CeldaVerde oTbl.Cell(2,3)," & Q & "SI" & Q & ",True" & L
+ s = s & "CeldaVerde oTbl.Cell(2,4)," & Q & "NO" & Q & ",True" & L
+ s = s & "CeldaVerde oTbl.Cell(2,5)," & Q & "Observaciones" & Q & ",True" & L
+ ' Items 1-8 (filas 3 a 10)
+ s = s & "Dim itAct(7), itSI(7), itNO(7), itObs(7)" & L
+s = s & "itAct(0)=" & Q & "Limpieza externa (pantalla, teclado, mouse)" & Q & " : itSI(0)=boxOff : itNO(0)=boxOff : itObs(0)=" & Q & Q & L
+s = s & "itAct(1)=" & Q & "Limpieza interna (polvo, ventiladores)" & Q & " : itSI(1)=boxOff : itNO(1)=boxOff : itObs(1)=" & Q & Q & L
+s = s & "itAct(2)=" & Q & "Eliminacion de archivos temporales" & Q & " : itSI(2)=boxOff : itNO(2)=boxOff : itObs(2)=" & Q & Q & L
+s = s & "itAct(3)=" & Q & "Revision de programas instalados" & Q & " : itSI(3)=boxOff : itNO(3)=boxOff : itObs(3)=" & Q & Q & L
+s = s & "itAct(4)=" & Q & "Prueba de encendido/apagado" & Q & " : itSI(4)=boxOff : itNO(4)=boxOff : itObs(4)=" & Q & Q & L
+ s = s & "itAct(5)=" & Q & "Revision de antivirus" & Q & " : itSI(5)=avSI : itNO(5)=avNO : itObs(5)=strAVNom2 & " & Q & " " & Q & " & strAVVer2" & L
+ s = s & "itAct(6)=" & Q & "Revision de VPN" & Q & " : itSI(6)=vpnSI : itNO(6)=vpnNO : itObs(6)=strVPN2" & L
+s = s & "itAct(7)=" & Q & "Revision de perifericos" & Q & " : itSI(7)=boxOn : itNO(7)=boxOff : itObs(7)=strMon2" & L
+ s = s & "Dim ir" & L
+ s = s & "For ir=0 To 7" & L
+ s = s & " With oTbl.Cell(ir+3,1)" & L
+ s = s & "  .Range.Text=CStr(ir+1)" & L
+ s = s & "  .Range.Font.Size=9" & L
+ s = s & "  .Range.ParagraphFormat.Alignment=wdAlignParagraphCenter" & L
+ s = s & "  .VerticalAlignment=wdCellAlignVerticalCenter" & L
+ s = s & " End With" & L
+ s = s & " With oTbl.Cell(ir+3,2)" & L
+ s = s & "  .Range.Text=itAct(ir)" & L
+ s = s & "  .Range.Font.Size=9" & L
+ s = s & "  .VerticalAlignment=wdCellAlignVerticalCenter" & L
+ s = s & " End With" & L
+ s = s & " With oTbl.Cell(ir+3,3)" & L
+ s = s & "  .Range.Text=itSI(ir)" & L
+ s = s & "  .Range.Font.Size=9" & L
+ s = s & "  .Range.ParagraphFormat.Alignment=wdAlignParagraphCenter" & L
+ s = s & "  .VerticalAlignment=wdCellAlignVerticalCenter" & L
+ s = s & " End With" & L
+ s = s & " With oTbl.Cell(ir+3,4)" & L
+ s = s & "  .Range.Text=itNO(ir)" & L
+ s = s & "  .Range.Font.Size=9" & L
+ s = s & "  .Range.ParagraphFormat.Alignment=wdAlignParagraphCenter" & L
+ s = s & "  .VerticalAlignment=wdCellAlignVerticalCenter" & L
+ s = s & " End With" & L
+ s = s & " With oTbl.Cell(ir+3,5)" & L
+ s = s & "  .Range.Text=itObs(ir)" & L
+ s = s & "  .Range.Font.Size=9" & L
+ s = s & "  .VerticalAlignment=wdCellAlignVerticalCenter" & L
+ s = s & " End With" & L
+ s = s & "Next" & L
+ s = s & "SetBorder oTbl" & L
+ s = s & "" & L
+
+ ' ============================================================
+ ' SECCIÓN 3: DIAGNÓSTICO GENERAL
+ ' ============================================================
+ s = s & "oDoc.Content.InsertAfter Chr(13)" & L
+ s = s & "Set oPar=oDoc.Paragraphs.Last" & L
+ s = s & "oPar.Range.Text=" & Q & "3. DIAGNOSTICO GENERAL" & Q & L
+ s = s & "oPar.Range.Font.Bold=True : oPar.Range.Font.Size=10 : oPar.Range.Font.Color=wdColorBlack" & L
+ s = s & "oDoc.Content.InsertAfter Chr(13)" & L
+ s = s & "Set oTbl=oDoc.Tables.Add(oDoc.Paragraphs.Last.Range,2,3)" & L
+ s = s & "oTbl.PreferredWidthType=2 : oTbl.PreferredWidth=60" & L
+ s = s & "CeldaVerde oTbl.Cell(1,1)," & Q & "Equipo Funcional" & Q & ",True" & L
+ s = s & "CeldaVerde oTbl.Cell(1,2)," & Q & "SI" & Q & ",True" & L
+ s = s & "CeldaVerde oTbl.Cell(1,3)," & Q & "NO" & Q & ",True" & L
+ s = s & "oTbl.Cell(2,1).Range.Text=" & Q & "Estado general" & Q & L
+ s = s & "oTbl.Cell(2,1).Range.Font.Size=9" & L
+ s = s & "oTbl.Cell(2,2).Range.Text=diagSI : oTbl.Cell(2,2).Range.Font.Size=9" & L
+ s = s & "oTbl.Cell(2,2).Range.ParagraphFormat.Alignment=wdAlignParagraphCenter" & L
+ s = s & "oTbl.Cell(2,3).Range.Text=diagNO : oTbl.Cell(2,3).Range.Font.Size=9" & L
+ s = s & "oTbl.Cell(2,3).Range.ParagraphFormat.Alignment=wdAlignParagraphCenter" & L
+ s = s & "SetBorder oTbl" & L
+ s = s & "" & L
+
+ ' ============================================================
+ ' SECCIÓN 4: RECOMENDACIONES
+ ' ============================================================
+  ' ============================================================
+ ' SECCIÓN 4: RECOMENDACIONES
+ ' ============================================================
+ s = s & "oDoc.Content.InsertAfter Chr(13)" & L
+ s = s & "Set oPar=oDoc.Paragraphs.Last" & L
+ s = s & "oPar.Range.Text=" & Q & "4. RECOMENDACIONES DEL SOPORTE TECNICO" & Q & L
+ ' Aplicamos negrita al título
+ s = s & "oPar.Range.Font.Bold=True : oPar.Range.Font.Size=10 : oPar.Range.Font.Color=wdColorBlack" & L
+ 
+ s = s & "oDoc.Content.InsertAfter Chr(13)" & L
+ s = s & "Set oPar=oDoc.Paragraphs.Last" & L
+ ' IMPORTANTE: Desactivamos la negrita para lo que sigue
+ s = s & "oPar.Range.Font.Bold=False" & L 
+
+ s = s & "Set oTbl=oDoc.Tables.Add(oDoc.Paragraphs.Last.Range,2,1)" & L
+ s = s & "oTbl.PreferredWidthType=2 : oTbl.PreferredWidth=100" & L
+ 
+ ' Aseguramos que las celdas no tengan negrita explícitamente
+ s = s & "oTbl.Range.Font.Bold=False" & L
+s = s & "oTbl.Cell(1,1).Range.Text=" & Q & Q & L
+ s = s & "oTbl.Cell(1,1).Range.Font.Size=9" & L
+ s = s & "oTbl.Cell(2,1).Range.Text=" & Q & Q & L
+ s = s & "oTbl.Cell(2,1).Height=oWord.CentimetersToPoints(1.5)" & L
+ s = s & "SetBorder oTbl" & L
+s = s & "" & L
+
+' ============================================================
+' SECCIÓN 5: INFORMACION GENERAL DE HARDWARE
+' ============================================================
+s = s & "oDoc.Content.InsertAfter Chr(13)" & L
+s = s & "Set oPar=oDoc.Paragraphs.Last" & L
+s = s & "oPar.Range.Text=" & Q & "5. INFORMACION GENERAL DE HARDWARE" & Q & L
+s = s & "oPar.Range.Font.Bold=True : oPar.Range.Font.Size=10 : oPar.Range.Font.Color=wdColorBlack" & L
+s = s & "oDoc.Content.InsertAfter Chr(13)" & L
+s = s & "Set oTbl=oDoc.Tables.Add(oDoc.Paragraphs.Last.Range,8,2)" & L
+s = s & "oTbl.PreferredWidthType=2 : oTbl.PreferredWidth=100" & L
+s = s & "oTbl.Columns(1).PreferredWidthType=2 : oTbl.Columns(1).PreferredWidth=28" & L
+s = s & "oTbl.Columns(2).PreferredWidthType=2 : oTbl.Columns(2).PreferredWidth=72" & L
+s = s & "Dim hw(7,1)" & L
+s = s & "hw(0,0)=" & Q & "Procesador:" & Q & " : hw(0,1)=strCPU2" & L
+s = s & "hw(1,0)=" & Q & "Memoria RAM:" & Q & " : hw(1,1)=strRAM2" & L
+s = s & "hw(2,0)=" & Q & "Slots de Memoria:" & Q & " : hw(2,1)=strSlots2" & L
+s = s & "hw(3,0)=" & Q & "Discos Fisicos:" & Q & " : hw(3,1)=strDiscos2" & L
+s = s & "hw(4,0)=" & Q & "Salud S.M.A.R.T:" & Q & " : hw(4,1)=strSMART2" & L
+s = s & "hw(5,0)=" & Q & "Particiones:" & Q & " : hw(5,1)=strPart2" & L
+s = s & "hw(6,0)=" & Q & "Bateria:" & Q & " : hw(6,1)=strBat2" & L
+s = s & "hw(7,0)=" & Q & "Ultimo reinicio:" & Q & " : hw(7,1)=strRein2" & L
+s = s & "Dim hr,hc" & L
+s = s & "For hr=0 To 7" & L
+s = s & " For hc=0 To 1" & L
+s = s & "  With oTbl.Cell(hr+1,hc+1)" & L
+s = s & "   .VerticalAlignment=wdCellAlignVerticalCenter" & L
+s = s & "   .Range.Text=hw(hr,hc)" & L
+s = s & "   .Range.Font.Size=9" & L
+s = s & "   If hc=0 Then .Range.Font.Bold=True Else .Range.Font.Bold=False" & L
+s = s & "  End With" & L
+s = s & " Next" & L
+s = s & "Next" & L
+s = s & "SetBorder oTbl" & L
+
+
+ ' ============================================================
+ ' OBSERVACIONES ENTREGA
+ ' ============================================================
+ s = s & "oDoc.Content.InsertAfter Chr(13)" & L
+ s = s & "Set oTbl=oDoc.Tables.Add(oDoc.Paragraphs.Last.Range,2,1)" & L
+ s = s & "oTbl.PreferredWidthType=2 : oTbl.PreferredWidth=100" & L
+ s = s & "oTbl.Cell(1,1).Range.Text=" & Q & "OBSERVACIONES (Entrega del equipo al Usuario)" & Q & L
+ s = s & "oTbl.Cell(1,1).Range.Font.Bold=True : oTbl.Cell(1,1).Range.Font.Size=9 : oTbl.Cell(1,1).Range.Font.Color=wdColorBlack" & L
+ s = s & "oTbl.Cell(2,1).Range.Text=" & Q & Q & L
+ s = s & "oTbl.Cell(2,1).Height=oWord.CentimetersToPoints(2)" & L
+ s = s & "SetBorder oTbl" & L
+ s = s & "" & L
+
+ ' ============================================================
+ ' NOTA LEGAL Y FIRMAS
+ ' ============================================================
+ s = s & "oDoc.Content.InsertAfter Chr(13)" & L
+ s = s & "Set oPar=oDoc.Paragraphs.Last" & L
+s = s & "oPar.Range.Text=" & Q & "Durante la ejecucion del procedimiento y/o las pruebas de funcionamiento, el usuario debera estar presente para acompa" & Chr(241) & "ar y validar la actividad." & Q & L
+ s = s & "oPar.Range.Font.Size=8 : oPar.Range.Font.Bold=False" & L
+ s = s & "oPar.Range.ParagraphFormat.Alignment=wdAlignParagraphCenter" & L
+ s = s & "oDoc.Content.InsertAfter Chr(13)" & L
+ s = s & "Set oTbl=oDoc.Tables.Add(oDoc.Paragraphs.Last.Range,2,2)" & L
+ s = s & "oTbl.PreferredWidthType=2 : oTbl.PreferredWidth=100" & L
+s = s & "oTbl.Cell(1,1).VerticalAlignment=0 : oTbl.Cell(1,2).VerticalAlignment=0" & L
+s = s & "oTbl.Cell(1,1).Range.Text=Chr(13) & Chr(13) & " & Q & "_______________________________" & Q & " & Chr(13) & " & Q & "Firma del Soporte" & Q & L
+s = s & "oTbl.Cell(1,1).Range.Font.Bold=True : oTbl.Cell(1,1).Range.Font.Size=8" & L
+ s = s & "oTbl.Cell(1,1).Range.ParagraphFormat.Alignment=wdAlignParagraphCenter" & L
+ 's = s & "oTbl.Cell(1,1).Range.Font.Size=9" & L
+s = s & "oTbl.Cell(1,2).Range.Text=Chr(13) & Chr(13) & " & Q & "____________________________________" & Q & " & Chr(13) & strCertCN & Chr(13) & " & Q & "Serie: " & Q & " & strCertSer & Chr(13) & " & Q & "Vigencia: " & Q & " & strCertNB & " & Q & " - " & Q & " & strCertNA & Chr(13) & " & Q & "Huella: " & Q & " & strCertThumbL1 & Chr(13) & strCertThumbL2" & L
+s = s & "oTbl.Cell(1,2).Range.ParagraphFormat.Alignment=wdAlignParagraphLeft" & L
+s = s & "oTbl.Cell(1,2).Range.ParagraphFormat.LeftIndent=oWord.CentimetersToPoints(1.1)" & L
+s = s & "oTbl.Cell(1,2).Range.Font.Size=8" & L
+'s = s & "oTbl.Cell(2,1).Range.Text=" & Q & "Firma Soporte" & Q & L
+ s = s & "oTbl.Cell(2,1).Range.Font.Bold=True : oTbl.Cell(2,1).Range.Font.Size=9" & L
+ s = s & "oTbl.Cell(2,1).Range.ParagraphFormat.Alignment=wdAlignParagraphCenter" & L
+s = s & "oTbl.Cell(2,2).Range.Text=" & Q & "Firma Digital Autom" & Chr(225) & "tica del Certificado AD" & Q & L
+ s = s & "oTbl.Cell(2,2).Range.Font.Bold=True : oTbl.Cell(2,2).Range.Font.Size=8" & L
+ s = s & "oTbl.Cell(2,2).Range.ParagraphFormat.Alignment=wdAlignParagraphLeft" & L
+s = s & "oTbl.Cell(2,2).Range.ParagraphFormat.LeftIndent=oWord.CentimetersToPoints(1.1)" & L
+ 's = s & "oTbl.Cell(2,2).Range.ParagraphFormat.Alignment=wdAlignParagraphCenter" & L
+ s = s & "oTbl.Borders.OutsideLineStyle=0 : oTbl.Borders.InsideLineStyle=0" & L
+ s = s & "" & L
+s = s & "oDoc.Content.Font.Underline=0" & L
+
+ ' ============================================================
+ ' EXPORTAR PDF
+ ' ============================================================
+ s = s & "On Error Resume Next" & L
+ s = s & "Set fsoX=CreateObject(" & Q & "Scripting.FileSystemObject" & Q & ")" & L
+ s = s & "If fsoX.FileExists(strPDFPath) Then fsoX.DeleteFile strPDFPath,True" & L
+ s = s & "On Error GoTo 0" & L
+ s = s & "On Error Resume Next" & L
+ s = s & "oDoc.ExportAsFixedFormat strPDFPath,wdExportFormatPDF" & L
+ s = s & "Dim eN : eN=Err.Number" & L
+ s = s & "Dim eD : eD=Err.Description" & L
+ s = s & "On Error GoTo 0" & L
+ s = s & "oDoc.Close False" & L
+ s = s & "oWord.Quit" & L
+ s = s & "If eN<>0 Then" & L
+ s = s & " MsgBox " & Q & "Error al guardar PDF: " & Q & " & eD,16," & Q & "Error" & Q & " : WScript.Quit" & L
+ s = s & "End If" & L
+ s = s & "CreateObject(" & Q & "WScript.Shell" & Q & ").Run Chr(34) & strPDFPath & Chr(34)" & L
+ s = s & "MsgBox " & Q & "Reporte guardado en:" & Q & " & Chr(13) & strPDFPath,64," & Q & "Listo" & Q & L
+
+ ' Escribir el script auxiliar (se ejecuta desde el boton de la interfaz)
+ Set fsoAux = CreateObject("Scripting.FileSystemObject")
+ Set fAux   = fsoAux.CreateTextFile(strAuxPath, True, False)
+ fAux.Write s
+ fAux.Close
+End Function
+
+
+Function EscapeJS(ByVal txt)
+ txt = CStr(txt)
+ txt = Replace(txt, "\", "\\")
+ txt = Replace(txt, "'", "\'")
+ txt = Replace(txt, vbCrLf, "\n")
+ txt = Replace(txt, vbCr, "\n")
+ txt = Replace(txt, vbLf, "\n")
+ EscapeJS = txt
+End Function
+
+
+' --- Función JS generarReporte: embebe la ruta carácter a carácter con Chr() ---
+' Esto evita cualquier problema de espacios, comillas o barras en la ruta
+Dim strFnReporte
+
+Dim strAuxPathJS
+strAuxPathJS = CreateObject("WScript.Shell").ExpandEnvironmentStrings("%TEMP%") & "\gen_reporte_monomeros.vbs"
+strAuxPathJS = Replace(strAuxPathJS, "\", "\\")
+Dim strBatPathJS, strBatPath2
+strBatPathJS = CreateObject("Scripting.FileSystemObject").GetParentFolderName(WScript.ScriptFullName) & "\abrir_pdf.bat"
+strBatPathJS = Replace(strBatPathJS, "\", "\\")
+' Ruta del segundo BAT (ponle el nombre que necesites)
+strBatPath2 = CreateObject("Scripting.FileSystemObject").GetParentFolderName(WScript.ScriptFullName) & "\limpiar_temp_analizar.vbs"
+strBatPath2 = Replace(strBatPath2, "\", "\\")
+
+Dim jsUserInfo, jsAVPlano, jsComputerName, jsIP, jsDiscoPlano, jsSaludDisco, jsSO, jsLastBoot
+jsUserInfo = EscapeJS(userInfo)
+jsAVPlano = EscapeJS(strAVPlano)
+jsComputerName = EscapeJS(computerName)
+jsIP = EscapeJS(Replace(strIP, "<br>", " / "))
+jsDiscoPlano = EscapeJS(strDiscoPlano)
+jsSaludDisco = EscapeJS(strSaludDisco)
+jsSO = EscapeJS(SO)
+jsLastBoot = EscapeJS(lastBootPlano)
+Dim jsManufacturer, jsModel, jsCPU, jsRAM, jsSlots, jsDiscosFisicos, jsParticiones, jsMonitores, jsSerial, jsMAC, jsGateway, jsOSLanguage
+jsManufacturer = EscapeJS(manufacturer)
+jsModel = EscapeJS(model)
+jsCPU = EscapeJS(strCPUPlano)
+jsRAM = EscapeJS(CStr(totalRAM))
+jsSlots = EscapeJS(strSlotsPlano)
+jsDiscosFisicos = EscapeJS(strDiscosFisicosPlano)
+jsParticiones = EscapeJS(strDiscoPlano)
+jsMonitores = EscapeJS(strMonitoresPlano)
+jsSerial = EscapeJS(serviceTag)
+jsMAC = EscapeJS(strMAC)
+jsGateway = EscapeJS(strGateway)
+jsOSLanguage = EscapeJS(osLanguage)
+
+' Pre-generar el script auxiliar Word con los datos actuales del equipo
+GenerarReporteMantenimiento()
+
+strFnReporte = "function generarReporte(){" & _
+ "var st=document.getElementById('estadoReporte');" & _
+ "var lk=document.getElementById('linkReporte');" & _
+ "if(st){st.innerHTML='Generando reporte, por favor espere...';st.style.color='#555';}" & _
+ "if(lk){lk.style.pointerEvents='none';lk.style.opacity='0.6';}" & _
+ "try{" & _
+ "var sh=new ActiveXObject('WScript.Shell');" & _
+ "var aux=" & Chr(34) & strAuxPathJS & Chr(34) & ";" & _
+ "sh.Run('wscript //nologo '+String.fromCharCode(34)+aux+String.fromCharCode(34),1,false);" & _
+ "setTimeout(function(){" & _
+ "if(st){st.innerHTML='Proceso finalizado. Revise el mensaje de confirmacion.';st.style.color='#007D32';}" & _
+ "if(lk){lk.style.pointerEvents='auto';lk.style.opacity='1';}" & _
+ "},12000);" & _
+ "}catch(e){" & _
+ "if(st){st.innerHTML='No se pudo iniciar la generacion del reporte.';st.style.color='#d32f2f';}" & _
+ "if(lk){lk.style.pointerEvents='auto';lk.style.opacity='1';}" & _
+ "}" & _
+ "}"
+
+' ==============================================================================
+' --- 4. CONSTRUCCIÓN DEL HTA ---
+' ==============================================================================
+H1 = "<html><head><meta http-equiv='X-UA-Compatible' content='IE=9' /><meta charset='Windows-1252'>" & _
+"<title>Suite TI Monomeros</title><hta:application id='oHTA' border='thin' scroll='no' maximizebutton='no' resizable='no' />" & _
+"<style>body{font-family:'Segoe UI',sans-serif;background-color:#f8f9fa;margin:0;overflow:hidden;}" & _
+".header{background-color:#007D32;color:#fff;padding:10px;text-align:center;font-weight:bold;font-size:17px;border-bottom:3px solid #fff;}" & _
+".tab-container{display:flex;background-color:#e9ecef;border-bottom:1px solid #ccc;}" & _
+".tab{padding:10px;cursor:pointer;border:none;background:none;font-weight:bold;color:#666;font-size:12px;flex:1;}" & _
+".tab.active{background-color:#fff;color:#007D32;border-bottom:3px solid #007D32;}" & _
+".content { display:none; padding:15px; background-color:#fff; height:auto; }" & _
+".card{border:1px solid #eee;padding:10px;border-radius:5px;box-shadow:0 2px 5px rgba(0,0,0,0.05);margin-bottom:10px;}" & _
+".row{border-bottom:1px solid #f5f5f5;padding:5px 0;font-size:12px;display:table;width:100%;}" & _
+".label{font-weight:bold;color:#555;width:130px;display:table-cell;}" & _
+".data{display:table-cell;text-align:left;}" & _
+".btn-aceptar{background-color:#007D32;color:#fff;border:none;padding:8px 60px;border-radius:4px;cursor:pointer;font-weight:bold;font-size:14px;margin-top:10px;}" & _
+".link-action{color:#007D32;text-decoration:underline;cursor:pointer;font-weight:bold;font-size:11px;}" & _
+"</style><script>" & _
+"function ajustarVentana() {" & _
+" var height = document.getElementById('contenedor_maestro').offsetHeight + 100;" & _
+" window.resizeTo(580, height);" & _
+"}" & _
+"function openTab(evt,name){" & _
+" var i,c,t;c=document.getElementsByClassName('content');for(i=0;i<c.length;i++)c[i].style.display='none';" & _
+" t=document.getElementsByClassName('tab');for(i=0;i<t.length;i++)t[i].className=t[i].className.replace(' active','');" & _
+" document.getElementById(name).style.display='block';evt.currentTarget.className+=' active';" & _
+" ajustarVentana();" & _
+"}" & _
+"function copiarInfo(){" & _
+" var t='=== INFO EQUIPO MONOMEROS ===\n';" & _
+" t+='-- HARDWARE --\n';" & _
+" t+='Marca / Modelo: " & jsManufacturer & " / " & jsModel & "\n';" & _
+" t+='Procesador: " & jsCPU & "\n';" & _
+" t+='Monitores: " & jsMonitores & "\n';" & _
+" t+='RAM: " & jsRAM & " GB\n';" & _
+" t+='Slots RAM: " & jsSlots & "\n';" & _
+" t+='Discos Fisicos: " & jsDiscosFisicos & "\n';" & _
+" t+='Salud SMART: " & jsSaludDisco & "\n';" & _
+" t+='Particiones: " & jsDiscoPlano & "\n';" & _
+" t+='Serial: " & jsSerial & "\n';" & _
+" t+='-- SOFTWARE --\n';" & _
+" t+='Usuario: " & jsUserInfo & "\n';" & _
+" t+='Equipo: " & jsComputerName & "\n';" & _
+" t+='Antivirus: " & jsAVPlano & "\n';" & _
+" t+='Red / IP: " & jsIP & "\n';" & _
+" t+='Gateway: " & jsGateway & "\n';" & _
+" t+='MAC: " & jsMAC & "\n';" & _
+" t+='OS / Idioma: " & jsSO & " [" & jsOSLanguage & "]\n';" & _
+" t+='Ultimo Reinicio: " & jsLastBoot & "\n';" & _
+" window.clipboardData.setData('Text',t);document.getElementById('btnC').innerHTML='Info Copiada!';setTimeout(function(){document.getElementById('btnC').innerHTML='Copiar Informaci\u00f3n';},2000);" & _
+"}" & _
+"function ejecutarBAT(){var sh=new ActiveXObject('WScript.Shell');var p='" & strBatPathJS & "';sh.Run('cmd /c '+String.fromCharCode(34)+p+String.fromCharCode(34),0,false);}" & _
+"function ejecutarBAT2(){var sh=new ActiveXObject('WScript.Shell');var p='" & strBatPath2 & "';sh.Run('cmd /c '+String.fromCharCode(34)+p+String.fromCharCode(34),0,false);}" & _
+strFnReporte & _
+"</script></head><body><div id='contenedor_maestro'>"
+
+H2 = "<div class='header'>&#9881; Informaci&oacute;n del Sistema &#9881;</div>" & _
+"<div class='tab-container'>" & _
+"<button class='tab' onclick=""openTab(event,'HW')"">HARDWARE</button>" & _
+"<button class='tab active' onclick=""openTab(event,'SW')"">SOFTWARE</button></div>"
+
+H3 = "<div id='HW' class='content' style='display:none;'><div class='card'>" & _
+"<div class='row'><span class='label'>Marca / Modelo:</span><span class='data'>" & manufacturer & " / " & model & "</span></div>" & _
+"<div class='row'><span class='label'>Procesador:</span><span class='data'>" & strCPUInfoHTML & "</span></div>" & _
+"<div class='row'><span class='label'>Monitores:</span><span class='data'>" & strMonitoresHTML & "</span></div>" & _
+"<div class='row'><span class='label'>Memoria RAM:</span><span class='data'>" & totalRAM & " GB</span></div>" & _
+"<div class='row'><span class='label'>Slots de Memoria:</span><span class='data'>" & strSlotsHTML & "</span></div>" & _
+"<div class='row'><span class='label'>Discos Fisicos:</span><span class='data'>" & strDiscosFisicosHTML & "</span></div>" & _
+"<div class='row'><span class='label'>Salud S.M.A.R.T:</span><span class='data' style='color:" & strSaludColor & ";font-weight:bold;'>" & strSaludDisco & "</span></div>" & _
+"<div class='row'><span class='label'>Particiones:</span><span class='data'>" & strParticionesHTML & "</span></div>" & _
+strFilaBateria & _
+"<div class='row'><span class='label'>Serial:</span><span class='data'><b>" & serviceTag & "</b></span></div>" & _
+"</div><center><button class='btn-aceptar' onclick='window.close()'>Aceptar</button><br><br>" & _
+"<span id='btnC' class='link-action' onclick='copiarInfo()'>&#128190; Copiar Informaci&oacute;n &#128190;</span></center></div>"
+
+H4 = "<div id='SW' class='content' style='display:block;'><div class='card'>" & _
+"<div class='row'><span class='label'>Usuario:</span><span class='data' style='color:#007D32;font-weight:bold;'>" & userInfo & "</span></div>" & _
+"<div class='row'><span class='label'>Equipo:</span><span class='data'>" & computerName & "</span></div>" & _
+"<div class='row'><span class='label'>Antivirus:</span><span class='data'>" & strAVHTML & "</span></div>" & _
+strFilaVPN & _
+"<div class='row'><span class='label'>Red / IP:</span><span class='data'>" & strIP & "</span></div>" & _
+"<div class='row'><span class='label'>Gateway:</span><span class='data'>" & strGateway & "</span></div>" & _
+"<div class='row'><span class='label'>Direcci&oacute;n MAC:</span><span class='data'>" & strMAC & "</span></div>" & _
+strFilaBit & _
+"<div class='row'><span class='label'>OS / Idioma:</span> <span class='data'>" & SO & " [<b>" & osLanguage & "</b>]</span></div>" & _
+"<div class='row'><span class='label'>Reinicio:</span><span class='data'>" & lastBootHTML & "</span></div>" & _
+"<div class='row' style='border:none'><span class='label'>Manual:</span><span class='data'><span class='link-action' onclick='ejecutarBAT()'>&#128196; Ver Instructivo de Inventario TI</span></span></div>" & _
+"<div class='row' style='border:none'><span class='label'>Reporte:</span><span class='data'><span id='linkReporte' class='link-action' onclick='generarReporte()'>&#128221; Reporte de Mantenimiento</span><div id='estadoReporte' style='margin-top:4px;font-size:11px;color:#555;'></div></span></div>" & _
+"<div class='row' style='border:none'><span class='label'>Limpieza (Cookies):</span><span class='data'><span class='link-action' onclick='ejecutarBAT2()'>&#128736; Ejecutar Limpieza de Temporales</span></span></div>" & _
+"</div><center><button class='btn-aceptar' onclick='window.close()'>Aceptar</button></center></div>" & _
+"</div>" & _
+"<div style='text-align:center; font-size:12px; color:#333; padding:10px;'><b>Mon&oacute;meros S.A. | Superintendencia TI</b></div>" & _
+"<script>window.onload = ajustarVentana; var w=580; window.moveTo((screen.availWidth-w)/2, (screen.availHeight-600)/2);</script></body></html>"
+
+Set fso = CreateObject("Scripting.FileSystemObject")
+tempFile = CreateObject("WScript.Shell").ExpandEnvironmentStrings("%TEMP%") & "\suite_monomeros.hta"
+Set f = fso.CreateTextFile(tempFile, True, False) 
+f.Write H1 & H2 & H3 & H4
+f.Close
+CreateObject("WScript.Shell").Run tempFile, 1, True
+fso.DeleteFile tempFile
